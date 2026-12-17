@@ -12,7 +12,8 @@ Existing `identity:` Git IDs and `folder:` IDs retain their storage keys and dat
 
 ## Everyday use
 
-- Open the **checkmark** tab in the right sidebar. The workspace name and ID show the current scope.
+- Open the **checkmark** tab in the right sidebar. The workspace name shows the current scope; the info button reveals its ID when needed.
+- Each task has its own compact row: checkbox and wrapping text on the left, edit/delete buttons together on the right. Editing and delete confirmation expand within that same task.
 - Type a task, then click **Add** (or Tab to the button and press Space/Enter). Enter in the text area adds a newline, not a task, so composition is not used as a submit shortcut.
 - Check/uncheck a task, use its pencil to edit, or its trash button to request deletion. Deletion requires **Confirm delete**; **Keep task** cancels.
 - The badge counts unfinished tasks. Completed tasks remain in place. Long lists show 30 at a time; long text wraps in native controls. Text is limited to 1,000 characters.

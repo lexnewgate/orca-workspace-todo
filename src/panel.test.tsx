@@ -42,7 +42,7 @@ test('late bridge response cannot replace a newer workspace event', async () => 
   for (let n = 0; n < 20 && !finish; n++) await Promise.resolve()
   const newer = p.emit('workspace.changed', { context: context('B') })
   finish({ context: { workspaceId: 'bridge:v1:old-A', displayName: 'Same name' }, error: '' })
-  await Promise.all([pending, newer]); assert(JSON.stringify(p.tree()).includes('Workspace ID:'))
+  await Promise.all([pending, newer])
   await p.type({ label: 'New task' }, 'B only'); await p.press({ text: 'Add' })
   const keys = Object.keys(host.data().storage)
   assert(keys.length === 1 && keys.every(key => key.startsWith(prefix('B'))))

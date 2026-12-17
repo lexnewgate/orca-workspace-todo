@@ -12,12 +12,13 @@ const editText = atom('')
 const deleting = atom<string | null>(null)
 const page = atom(1)
 const resolving = atom(false)
+const showScope = atom(false)
 let controller: TodoController
 let retryScope: () => Promise<void>
 
 export function setup(ctx: PanelContext) {
   const instance = new TodoController(storage, v => {
-    if (read(state).id !== v.id) { set(draft, ''); set(editing, null); set(deleting, null); set(page, 1) }
+    if (read(state).id !== v.id) { set(draft, ''); set(editing, null); set(deleting, null); set(page, 1); set(showScope, false) }
     set(state, v)
   })
   controller = instance
@@ -66,7 +67,13 @@ export default function Panel() {
   const visible = checking ? [] : v.todos.slice(0, read(page) * 30)
   return <Box padding="sm" gap="sm" minWidth={0}>
     <Row justify="between" wrap><Heading level={2}>Todo</Heading><Badge tone="accent">{v.todos.filter(t => !t.done).length} open</Badge></Row>
-    <Stack gap="xs"><Text size="sm" weight="medium">{checking ? 'Checking workspace…' : (v.name || 'No workspace')}</Text>{!checking && v.id && <Text size="xs" muted>Workspace ID: {v.id}</Text>}</Stack>
+    <Stack gap="xs">
+      <Row gap="xs" justify="between">
+        <Box grow minWidth={0}><Text size="xs" muted truncate>{checking ? 'Checking workspace…' : (v.name || 'No workspace')}</Text></Box>
+        {!checking && v.id && <IconButton icon="info" label="Workspace details" tooltip="Show or hide workspace identity" size="sm" variant="ghost" onPress={() => set(showScope, !read(showScope))} />}
+      </Row>
+      {!checking && v.id && read(showScope) && <Text size="xs" muted>Workspace ID: {v.id}</Text>}
+    </Stack>
     {!checking && v.error && <Callout tone="danger" title="Todo unavailable"><Text>{v.error}</Text><Button size="sm" onPress={() => v.id ? controller.load() : retryScope()}>Retry reading</Button></Callout>}
     {!checking && !v.id && !v.loading && !v.error && <EmptyState icon="folder" title={v.name ? 'Workspace identity unavailable' : 'Select a workspace'} description="A workspace ID is required. No shared or name-based list is created." />}
     {checking && <Spinner label="Resolving workspace identity" />}
@@ -79,16 +86,21 @@ export default function Panel() {
     {v.saving && <Text size="xs" muted>Saving… Keep this panel open until confirmed.</Text>}
     <Separator />
     {!checking && v.id && !v.loading && !v.error && v.todos.length === 0 && <EmptyState icon="check" title="A clear workspace" description="Add your first task above. This list stays with this workspace, across conversations." />}
-    <Stack gap="sm">{visible.map(t => <Box key={t.id} gap="xs" paddingY="xs" minWidth={0}>
-      <Checkbox label={t.text.length > 200 ? t.text.slice(0, 200) + '…' : t.text} checked={t.done} disabled={disabled} onChange={done => controller.mutate('done', t.id, done)} />
-      {t.text.length > 200 && <Text size="sm" muted={t.done}>{t.text}</Text>}
+    <Stack gap="xs">{visible.map(t => <Box key={t.id} gap="xs" padding="xs" border radius="sm" minWidth={0}>
+      <Box direction="row" gap="xs" align="start" wrap={false}>
+        <Box grow minWidth={0} paddingY="xs">
+          <Checkbox label={t.text.length > 200 ? t.text.slice(0, 200) + '…' : t.text} checked={t.done} disabled={disabled} onChange={done => controller.mutate('done', t.id, done)} />
+          {t.text.length > 200 && <Text size="sm" muted={t.done}>{t.text.slice(200)}</Text>}
+        </Box>
+        <Box direction="row" gap="none" shrink={false} width={64}>
+          <IconButton icon="edit" label={`Edit ${t.text.slice(0, 80)}`} tooltip="Edit task" size="sm" variant="ghost" disabled={disabled || edit === t.id} onPress={() => { set(editing, t.id); set(editText, t.text); set(deleting, null) }} />
+          <IconButton icon="delete" label={`Delete ${t.text.slice(0, 80)}`} tooltip="Delete task" size="sm" variant="ghost" disabled={disabled} onPress={() => { set(deleting, t.id); set(editing, null) }} />
+        </Box>
+      </Box>
       {edit === t.id ? <Stack gap="xs">
         <Textarea label="Edit task" value={read(editText)} rows={3} maxLength={MAX_TEXT} disabled={disabled} onChange={s => set(editText, s)} />
         <Row gap="xs" wrap><Button size="sm" disabled={disabled || !read(editText).trim()} onPress={async () => { const id = v.id; if (await controller.mutate('edit', t.id, read(editText)) && read(state).id === id) set(editing, null) }}>Save</Button><Button size="sm" variant="ghost" onPress={() => set(editing, null)}>Cancel edit</Button></Row>
-      </Stack> : <Row gap="xs" justify="end" wrap>
-        <IconButton icon="edit" label={`Edit ${t.text.slice(0, 80)}`} size="sm" disabled={disabled} onPress={() => { set(editing, t.id); set(editText, t.text); set(deleting, null) }} />
-        <IconButton icon="delete" label={`Delete ${t.text.slice(0, 80)}`} size="sm" disabled={disabled} onPress={() => { set(deleting, t.id); set(editing, null) }} />
-      </Row>}
+      </Stack> : null}
       {remove === t.id && <Callout tone="warning" title="Delete this task?">
         <Text size="sm">This cannot be undone.</Text><Row gap="xs" wrap><Button tone="danger" size="sm" disabled={disabled} onPress={async () => { const id = v.id; if (await controller.mutate('delete', t.id) && read(state).id === id) set(deleting, null) }}>Confirm delete</Button><Button size="sm" variant="ghost" onPress={() => set(deleting, null)}>Keep task</Button></Row>
       </Callout>}
