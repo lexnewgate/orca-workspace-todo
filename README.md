@@ -1,6 +1,14 @@
 # Workspace Todo
 
-A small, native right-sidebar todo list for **Orca 1.4.309+**. Version 0.1.0 uses sandboxed TSX components, with no build step or background worker.
+A small, native right-sidebar todo list for **Orca 1.4.309+**. Version 0.1.1 uses native TSX components and an on-demand identity bridge, with no build step.
+
+## 0.1.1: folder-project instance fix
+
+Orca 1.4.309 strips path-bearing workspace IDs from sandboxed panels. Folder-project instances can therefore show their name but have no ID, even though their full internal IDs distinguish instances at the same path. This version resolves those IDs through an on-demand **trusted-worker** bridge. It is an execution-profile change from 0.1.0, requiring renewed approval, not just a cosmetic update. The bridge registers one request handler; it has no event subscriptions, timers, background jobs, filesystem, network or terminal operations.
+
+When the panel receives no ID, the bridge reads current context and workspace inventory, matches the **exact complete ID including its instance suffix**, requires one unambiguous row with a known host and an untruncated inventory, and rechecks focus. It returns a SHA-256 opaque scope derived from host plus full ID, never the path. Failure is visible and editing stays disabled. No names, paths alone or terminal IDs are used as fallback keys.
+
+Existing `identity:` Git IDs and `folder:` IDs retain their storage keys and data. Bridged IDs are stable across conversations, panel restarts and display-name changes, but not guaranteed across path/host relocation. A future Orca update that changes raw IDs to canonical identity IDs may require an explicit migration; this version does not guess or silently merge old scopes.
 
 ## Everyday use
 
@@ -21,7 +29,7 @@ orca plugin inspect . --json
 orca plugin dev watch . --check --json
 ```
 
-The last command requests permission to load code. Review the execution profile and the two permissions below; only if you want to grant them, run the exact approval command printed by Orca. If plugins are off, enable them yourself in Settings → Plugins. Then use `orca plugin open local.workspace-todo --panel todo --json` or the checkmark sidebar tab. Stop the watch with Ctrl+C to unload the development folder. No build or npm installation is needed to use the plugin.
+The last command requests permission to load code. Review **trusted-worker** (Node execution, a larger trust boundary than sandboxed-ui) and the two permissions below; only if you want to grant them, run the exact approval command printed by Orca. An existing 0.1.0 development load needs renewed approval too. If plugins are off, enable them yourself in Settings → Plugins. Then use `orca plugin open local.workspace-todo --panel todo --json` or the checkmark sidebar tab. Stop the watch with Ctrl+C to unload the development folder. No build or npm installation is needed to use the plugin.
 
 This repository does **not** auto-install, enable plugins, grant consent, change settings, or publish a marketplace entry.
 
@@ -36,7 +44,7 @@ orca plugin check . --json
 orca plugin validate . --json
 ```
 
-All fixtures are synthetic. Tests cover CRUD, completion restoration, same-name and prefix-like IDs, absent IDs, duplicate events, fast workspace changes, stale reads, overlapping saves from closed/reopened panels, errors, deletion confirmation and theme events. Check scenarios cover empty, populated light/dark, missing context, missing ID and corrupt storage. They use a mock host, never real todo storage.
+All fixtures are synthetic. Tests cover CRUD, completion restoration, same-name and prefix-like IDs, absent IDs, duplicate events, fast workspace changes, stale reads, overlapping saves from closed/reopened panels, errors, deletion confirmation and theme events. Bridge tests cover same-path instances, host separation, rename stability, legacy IDs, ambiguous/incomplete inventories, changing focus, worker registration and redacted panel events. Check scenarios include resolved folder instances and rejected ambiguous instances. They use a mock host, never real todo storage.
 
 For a native preview **while Orca is already hidden/minimized**, run:
 
@@ -49,7 +57,7 @@ These scenario previews neither load the plugin nor open its sidebar. They refus
 
 ## Permissions and data
 
-Only `workspace:read` (current workspace context and change events) and `storage:own` (the plugin's own JSON store) are requested. There is no network access, external service, AI, terminal access, global task integration, status-bar item or background process. Native controls follow Orca's light/dark theme and keyboard behavior.
+Only `workspace:read` (current context, inventory and change events) and `storage:own` (the plugin's own JSON store) are requested. The execution profile is **trusted-worker**, so the worker is trusted Node code, not constrained by the panel sandbox. This implementation uses only the two read-only workspace APIs for its bridge; it does not access the filesystem, network, terminals, external services, AI, global tasks or status bar. Orca starts it on demand for identity resolution and owns its lifetime. Native controls follow Orca's light/dark theme and keyboard behavior.
 
 Data is local to this plugin identity and Orca host/profile, not stored in the Git repository and not synchronized to another machine. A Git-installed plugin and the `local` development plugin have different identities/storage. Workspace names and conversation IDs are not storage keys. Do not expect a new workspace ID to inherit an old list.
 

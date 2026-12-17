@@ -1,4 +1,6 @@
-import { atom, read, set, host, on, storage, Box, Row, Stack, Heading, Text, Badge, Textarea, Button, IconButton, Checkbox, EmptyState, Callout, Spinner, Separator } from 'orca'
+import { atom, read, set, host, on, storage, plugin, Box, Row, Stack, Heading, Text, Badge, Textarea, Button, IconButton, Checkbox, EmptyState, Callout, Spinner, Separator } from 'orca'
+import './protocol'
+import type { Context } from './model'
 import type { PanelContext } from 'orca'
 import { TodoController, MAX_TEXT } from './model'
 import type { View } from './model'
@@ -9,7 +11,9 @@ const editing = atom<string | null>(null)
 const editText = atom('')
 const deleting = atom<string | null>(null)
 const page = atom(1)
+const resolving = atom(false)
 let controller: TodoController
+let retryScope: () => Promise<void>
 
 export function setup(ctx: PanelContext) {
   const instance = new TodoController(storage, v => {
@@ -18,24 +22,54 @@ export function setup(ctx: PanelContext) {
   })
   controller = instance
   let eventSeen = false
-  ctx.subscriptions.push(on('workspace.changed', e => { eventSeen = true; void instance.context(e.context) }))
+  let generation = 0
+  async function accept(context: Context) {
+    const token = ++generation
+    if (context && !context.workspaceId) {
+      set(resolving, true)
+      try {
+        const result = await plugin.request('scope.resolve', undefined, { signal: ctx.signal })
+        if (ctx.signal.aborted || token !== generation) return
+        await instance.context(result.context)
+        if (token === generation && result.error) set(state, { ...read(state), error: result.error })
+      } catch {
+        if (ctx.signal.aborted || token !== generation) return
+        await instance.context({ displayName: context.displayName })
+        set(state, { ...read(state), error: 'Workspace identity bridge unavailable. Review plugin approval or retry.' })
+      } finally {
+        if (!ctx.signal.aborted && token === generation) set(resolving, false)
+      }
+    } else {
+      set(resolving, false)
+      await instance.context(context)
+    }
+  }
+  retryScope = async () => {
+    const before = generation
+    set(resolving, true)
+    try { const context = await host.call('workspace.readContext'); if (!ctx.signal.aborted && before === generation) await accept(context) }
+    catch { if (!ctx.signal.aborted && before === generation) { set(resolving, false); set(state, { ...read(state), loading: false, error: 'Could not read workspace context. Retry.' }) } }
+  }
+  ctx.subscriptions.push(on('workspace.changed', e => { eventSeen = true; return accept(e.context) }))
   // Subscribe first. A late initial query must not replace a newer event.
-  void host.call('workspace.readContext').then(c => { if (!eventSeen && !ctx.signal.aborted) void instance.context(c) }).catch(() => {
+  void host.call('workspace.readContext').then(c => { if (!eventSeen && !ctx.signal.aborted) return accept(c) }).catch(() => {
     if (!eventSeen && !ctx.signal.aborted) set(state, { ...read(state), loading: false, error: 'Could not read workspace context. Reopen the panel to retry.' })
   })
   ctx.subscriptions.push(storage.onDidChange(({ key }) => { void instance.changed(key) }))
-  return () => instance.dispose()
+  return () => { generation++; instance.dispose() }
 }
 
 export default function Panel() {
   const v = read(state), text = read(draft), edit = read(editing), remove = read(deleting)
-  const disabled = !v.id || v.loading || v.saving || !!v.error
-  const visible = v.todos.slice(0, read(page) * 30)
+  const checking = read(resolving)
+  const disabled = checking || !v.id || v.loading || v.saving || !!v.error
+  const visible = checking ? [] : v.todos.slice(0, read(page) * 30)
   return <Box padding="sm" gap="sm" minWidth={0}>
     <Row justify="between" wrap><Heading level={2}>Todo</Heading><Badge tone="accent">{v.todos.filter(t => !t.done).length} open</Badge></Row>
-    <Stack gap="xs"><Text size="sm" weight="medium">{v.name || 'No workspace'}</Text>{v.id && <Text size="xs" muted>Workspace ID: {v.id}</Text>}</Stack>
-    {v.error && <Callout tone="danger" title="Storage unavailable"><Text>{v.error}</Text>{v.id && <Button size="sm" onPress={() => controller.load()}>Retry reading</Button>}</Callout>}
-    {!v.id && !v.loading && <EmptyState icon="folder" title="Select a workspace" description="A workspace ID is required. No shared or name-based list is created." />}
+    <Stack gap="xs"><Text size="sm" weight="medium">{checking ? 'Checking workspace…' : (v.name || 'No workspace')}</Text>{!checking && v.id && <Text size="xs" muted>Workspace ID: {v.id}</Text>}</Stack>
+    {!checking && v.error && <Callout tone="danger" title="Todo unavailable"><Text>{v.error}</Text><Button size="sm" onPress={() => v.id ? controller.load() : retryScope()}>Retry reading</Button></Callout>}
+    {!checking && !v.id && !v.loading && !v.error && <EmptyState icon="folder" title={v.name ? 'Workspace identity unavailable' : 'Select a workspace'} description="A workspace ID is required. No shared or name-based list is created." />}
+    {checking && <Spinner label="Resolving workspace identity" />}
     {v.loading && <Spinner label="Loading todos" />}
     <Textarea label="New task" placeholder="What needs doing?" rows={2} value={text} maxLength={MAX_TEXT} disabled={disabled} onChange={s => set(draft, s)} />
     <Row justify="between" wrap><Text muted size="xs">Enter adds a line · Tab to Add</Text><Button icon="add" size="sm" disabled={disabled || !text.trim()} onPress={async () => {
@@ -44,7 +78,7 @@ export default function Panel() {
     }}>Add</Button></Row>
     {v.saving && <Text size="xs" muted>Saving… Keep this panel open until confirmed.</Text>}
     <Separator />
-    {v.id && !v.loading && !v.error && v.todos.length === 0 && <EmptyState icon="check" title="A clear workspace" description="Add your first task above. This list stays with this workspace, across conversations." />}
+    {!checking && v.id && !v.loading && !v.error && v.todos.length === 0 && <EmptyState icon="check" title="A clear workspace" description="Add your first task above. This list stays with this workspace, across conversations." />}
     <Stack gap="sm">{visible.map(t => <Box key={t.id} gap="xs" paddingY="xs" minWidth={0}>
       <Checkbox label={t.text.length > 200 ? t.text.slice(0, 200) + '…' : t.text} checked={t.done} disabled={disabled} onChange={done => controller.mutate('done', t.id, done)} />
       {t.text.length > 200 && <Text size="sm" muted={t.done}>{t.text}</Text>}
@@ -59,6 +93,6 @@ export default function Panel() {
         <Text size="sm">This cannot be undone.</Text><Row gap="xs" wrap><Button tone="danger" size="sm" disabled={disabled} onPress={async () => { const id = v.id; if (await controller.mutate('delete', t.id) && read(state).id === id) set(deleting, null) }}>Confirm delete</Button><Button size="sm" variant="ghost" onPress={() => set(deleting, null)}>Keep task</Button></Row>
       </Callout>}
     </Box>)}</Stack>
-    {visible.length < v.todos.length && <Button variant="ghost" size="sm" onPress={() => set(page, read(page) + 1)}>Show 30 more</Button>}
+    {!checking && visible.length < v.todos.length && <Button variant="ghost" size="sm" onPress={() => set(page, read(page) + 1)}>Show 30 more</Button>}
   </Box>
 }
