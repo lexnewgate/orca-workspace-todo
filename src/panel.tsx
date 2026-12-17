@@ -1,0 +1,64 @@
+import { atom, read, set, host, on, storage, Box, Row, Stack, Heading, Text, Badge, Textarea, Button, IconButton, Checkbox, EmptyState, Callout, Spinner, Separator } from 'orca'
+import type { PanelContext } from 'orca'
+import { TodoController, MAX_TEXT } from './model'
+import type { View } from './model'
+
+const state = atom<View>({ id: null, name: '', todos: [], loading: true, saving: false, error: '', clock: 0 })
+const draft = atom('')
+const editing = atom<string | null>(null)
+const editText = atom('')
+const deleting = atom<string | null>(null)
+const page = atom(1)
+let controller: TodoController
+
+export function setup(ctx: PanelContext) {
+  const instance = new TodoController(storage, v => {
+    if (read(state).id !== v.id) { set(draft, ''); set(editing, null); set(deleting, null); set(page, 1) }
+    set(state, v)
+  })
+  controller = instance
+  let eventSeen = false
+  ctx.subscriptions.push(on('workspace.changed', e => { eventSeen = true; void instance.context(e.context) }))
+  // Subscribe first. A late initial query must not replace a newer event.
+  void host.call('workspace.readContext').then(c => { if (!eventSeen && !ctx.signal.aborted) void instance.context(c) }).catch(() => {
+    if (!eventSeen && !ctx.signal.aborted) set(state, { ...read(state), loading: false, error: 'Could not read workspace context. Reopen the panel to retry.' })
+  })
+  ctx.subscriptions.push(storage.onDidChange(({ key }) => { void instance.changed(key) }))
+  return () => instance.dispose()
+}
+
+export default function Panel() {
+  const v = read(state), text = read(draft), edit = read(editing), remove = read(deleting)
+  const disabled = !v.id || v.loading || v.saving || !!v.error
+  const visible = v.todos.slice(0, read(page) * 30)
+  return <Box padding="sm" gap="sm" minWidth={0}>
+    <Row justify="between" wrap><Heading level={2}>Todo</Heading><Badge tone="accent">{v.todos.filter(t => !t.done).length} open</Badge></Row>
+    <Stack gap="xs"><Text size="sm" weight="medium">{v.name || 'No workspace'}</Text>{v.id && <Text size="xs" muted>Workspace ID: {v.id}</Text>}</Stack>
+    {v.error && <Callout tone="danger" title="Storage unavailable"><Text>{v.error}</Text>{v.id && <Button size="sm" onPress={() => controller.load()}>Retry reading</Button>}</Callout>}
+    {!v.id && !v.loading && <EmptyState icon="folder" title="Select a workspace" description="A workspace ID is required. No shared or name-based list is created." />}
+    {v.loading && <Spinner label="Loading todos" />}
+    <Textarea label="New task" placeholder="What needs doing?" rows={2} value={text} maxLength={MAX_TEXT} disabled={disabled} onChange={s => set(draft, s)} />
+    <Row justify="between" wrap><Text muted size="xs">Enter adds a line · Tab to Add</Text><Button icon="add" size="sm" disabled={disabled || !text.trim()} onPress={async () => {
+      const id = v.id
+      if (await controller.mutate('add', undefined, text) && read(state).id === id && read(draft) === text) set(draft, '')
+    }}>Add</Button></Row>
+    {v.saving && <Text size="xs" muted>Saving… Keep this panel open until confirmed.</Text>}
+    <Separator />
+    {v.id && !v.loading && !v.error && v.todos.length === 0 && <EmptyState icon="check" title="A clear workspace" description="Add your first task above. This list stays with this workspace, across conversations." />}
+    <Stack gap="sm">{visible.map(t => <Box key={t.id} gap="xs" paddingY="xs" minWidth={0}>
+      <Checkbox label={t.text.length > 200 ? t.text.slice(0, 200) + '…' : t.text} checked={t.done} disabled={disabled} onChange={done => controller.mutate('done', t.id, done)} />
+      {t.text.length > 200 && <Text size="sm" muted={t.done}>{t.text}</Text>}
+      {edit === t.id ? <Stack gap="xs">
+        <Textarea label="Edit task" value={read(editText)} rows={3} maxLength={MAX_TEXT} disabled={disabled} onChange={s => set(editText, s)} />
+        <Row gap="xs" wrap><Button size="sm" disabled={disabled || !read(editText).trim()} onPress={async () => { const id = v.id; if (await controller.mutate('edit', t.id, read(editText)) && read(state).id === id) set(editing, null) }}>Save</Button><Button size="sm" variant="ghost" onPress={() => set(editing, null)}>Cancel edit</Button></Row>
+      </Stack> : <Row gap="xs" justify="end" wrap>
+        <IconButton icon="edit" label={`Edit ${t.text.slice(0, 80)}`} size="sm" disabled={disabled} onPress={() => { set(editing, t.id); set(editText, t.text); set(deleting, null) }} />
+        <IconButton icon="delete" label={`Delete ${t.text.slice(0, 80)}`} size="sm" disabled={disabled} onPress={() => { set(deleting, t.id); set(editing, null) }} />
+      </Row>}
+      {remove === t.id && <Callout tone="warning" title="Delete this task?">
+        <Text size="sm">This cannot be undone.</Text><Row gap="xs" wrap><Button tone="danger" size="sm" disabled={disabled} onPress={async () => { const id = v.id; if (await controller.mutate('delete', t.id) && read(state).id === id) set(deleting, null) }}>Confirm delete</Button><Button size="sm" variant="ghost" onPress={() => set(deleting, null)}>Keep task</Button></Row>
+      </Callout>}
+    </Box>)}</Stack>
+    {visible.length < v.todos.length && <Button variant="ghost" size="sm" onPress={() => set(page, read(page) + 1)}>Show 30 more</Button>}
+  </Box>
+}
