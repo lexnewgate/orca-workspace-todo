@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "workspace-todo",
   "name": "Workspace Todo",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A small, workspace-scoped todo list in Orca's right sidebar.",
   "repository": "https://github.com/lexnewgate/orca-workspace-todo",
   "author": { "name": "lexnewgate", "url": "https://github.com/lexnewgate" },
@@ -11,6 +11,6 @@
   "main": "src/worker.ts",
   "capabilities": [{ "kind": "workspace:read" }, { "kind": "storage:own" }],
   "contributes": {
-    "panels": [{ "id": "todo", "title": "Workspace Todo", "icon": "check", "entry": "src/panel.tsx", "ui": "components" }]
+    "panels": [{ "id": "todo", "title": "Workspace Todo", "icon": "check", "entry": "panel/index.html", "ui": "html" }]
   }
 }

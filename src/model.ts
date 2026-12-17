@@ -1,6 +1,6 @@
 // Append-only records avoid stale snapshot overwrites across panel lifetimes.
 export type Todo = { id: string; text: string; done: boolean }
-export type Op = { version: 1; id: string; task: string; at: number; kind: 'add' | 'edit' | 'done' | 'delete'; text?: string; done?: boolean }
+export type Op = { version: 1; id: string; task: string; at: number; kind: 'add' | 'edit' | 'done' | 'delete' | 'move'; text?: string; done?: boolean; before?: string | null }
 export type Store = { keys(): Promise<string[]>; get(key: string): Promise<unknown>; set(key: string, value: Op): Promise<void> }
 export type Context = { workspaceId?: string; displayName: string } | null
 export type View = { id: string | null; name: string; todos: Todo[]; loading: boolean; saving: boolean; error: string; clock: number }
@@ -12,7 +12,8 @@ const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice
 export function decode(value: unknown): Op {
   const o = value as Op | null
   if (!o || o.version !== 1 || typeof o.id !== 'string' || !o.id || typeof o.task !== 'string' || !o.task || !Number.isSafeInteger(o.at) || o.at < 0 ||
-    !['add', 'edit', 'done', 'delete'].includes(o.kind) ||
+    !['add', 'edit', 'done', 'delete', 'move'].includes(o.kind) ||
+    (o.kind === 'move' && o.before !== null && (typeof o.before !== 'string' || !o.before)) ||
     (['add', 'edit'].includes(o.kind) && (typeof o.text !== 'string' || !o.text.trim() || o.text.length > MAX_TEXT)) ||
     (o.kind === 'done' && typeof o.done !== 'boolean')) throw new Error('Invalid todo data. Existing records were not changed.')
   return o
@@ -20,16 +21,22 @@ export function decode(value: unknown): Op {
 export function replay(ops: Op[]): Todo[] {
   const tasks = new Map<string, Todo>()
   const deleted = new Set<string>()
+  let order: string[] = []
   for (const o of [...ops].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))) {
     if (o.kind === 'delete') { deleted.add(o.task); tasks.delete(o.task) }
     else if (!deleted.has(o.task)) {
-      if (o.kind === 'add' && !tasks.has(o.task)) tasks.set(o.task, { id: o.task, text: o.text!, done: false })
+      if (o.kind === 'add' && !tasks.has(o.task)) { tasks.set(o.task, { id: o.task, text: o.text!, done: false }); order.push(o.task) }
       const t = tasks.get(o.task)
       if (t && o.kind === 'edit') t.text = o.text!
       if (t && o.kind === 'done') t.done = o.done!
+      if (t && o.kind === 'move' && o.before !== o.task && (o.before === null || tasks.has(o.before!))) {
+        order = order.filter(id => id !== o.task)
+        const index = o.before === null ? order.length : order.indexOf(o.before!)
+        order.splice(index, 0, o.task)
+      }
     }
   }
-  return [...tasks.values()]
+  return order.filter(id => tasks.has(id)).map(id => tasks.get(id)!)
 }
 
 export class TodoController {
@@ -81,7 +88,14 @@ export class TodoController {
     for (const cache of this.records.values()) cache.delete(key)
     if (this.view.id && key.startsWith(prefix(this.view.id))) return this.load()
   }
-  async mutate(kind: Op['kind'], task?: string, value?: string | boolean): Promise<boolean> {
+  async move(task: string, before: string | null, scope: string): Promise<boolean> {
+    const v = this.view
+    if (scope !== v.id || v.loading || v.saving || v.error || !this.active || task === before || !v.todos.some(t => t.id === task) || (before !== null && !v.todos.some(t => t.id === before))) return false
+    const order = v.todos.map(t => t.id)
+    if (order[order.indexOf(task) + 1] === before || (before === null && order.at(-1) === task)) return false
+    return this.save(v, { version: 1, id: uid(), task, kind: 'move', before, at: Math.max(Date.now(), v.clock + 1) })
+  }
+  async mutate(kind: Exclude<Op['kind'], 'move'>, task?: string, value?: string | boolean): Promise<boolean> {
     const v = this.view
     if (!v.id || v.loading || v.saving || v.error || !this.active) return false
     if ((kind === 'add' || kind === 'edit') && (typeof value !== 'string' || !value.trim() || value.trim().length > MAX_TEXT)) return false
@@ -90,16 +104,19 @@ export class TodoController {
     const op: Op = { version: 1, id, task: task || id, at: Math.max(Date.now(), v.clock + 1), kind }
     if (kind === 'add' || kind === 'edit') op.text = (value as string).trim()
     if (kind === 'done') op.done = value as boolean
+    return this.save(v, op)
+  }
+  private async save(v: View, op: Op): Promise<boolean> {
     this.publish({ ...v, saving: true })
     try {
       // Capture the key before awaiting. Never redirect a late save to the new workspace.
-      await this.store.set(prefix(v.id) + id, op)
-      const latest = this.entries.get(v.id) || v
+      await this.store.set(prefix(v.id!) + op.id, op)
+      const latest = this.entries.get(v.id!) || v
       this.publish({ ...latest, saving: false })
       if (this.active) await this.load(v.id)
       return true
     } catch {
-      this.publish({ ...(this.entries.get(v.id) || v), saving: false, error: 'Save not confirmed. Retry reading storage to check whether it arrived; your draft is kept.' })
+      this.publish({ ...(this.entries.get(v.id!) || v), saving: false, error: 'Save not confirmed. Retry reading storage to check whether it arrived; your draft is kept.' })
       return false
     }
   }
